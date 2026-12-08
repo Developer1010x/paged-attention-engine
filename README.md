@@ -225,11 +225,13 @@ paged_engine:e2e_request_latency_seconds_count{model_name="openai-community/gpt2
 
 ## Results
 
-All numbers below come from one run of `make bench` (output saved in
-[`bench/results/`](bench/results/)). **Hardware: Apple M4 laptop, PyTorch 2.15.0 on the
-MPS backend, fp32, Low Power Mode ON.** The machine was also running other
-workloads (15-minute load average 3.94 just after the run), so treat absolute
-numbers as indicative; each pair of rows ran back to back on the same workload.
+All numbers below come from a single run of `make bench` (output saved in
+[`bench/results/`](bench/results/)). **Conditions: Apple M4 laptop on AC power,
+Low Power Mode off, PyTorch 2.15.0 on the MPS backend (Apple GPU, not CUDA),
+fp32.** No other benchmarks were running; the 1-minute load average was 1.89
+at the start and 1.35 at the end (`uptime`). The whole run took 77 s. It is one
+run, so there are no error bars; each pair of rows ran back to back on an
+identical, seeded workload.
 
 Setup: GPT-2 small, 40 requests, prompt lengths uniform in [16, 64] tokens,
 output lengths uniform in [16, 192] tokens (EOS ignored), seed 0. **Both systems
@@ -239,34 +241,42 @@ of 16 tokens.
 
 | rate (req/s) | system | throughput (tok/s) | e2e p50 (s) | e2e p99 (s) | TTFT p50 (s) | norm. latency (s/tok) | avg batch | KV: token states | KV: reserved | KV: internal frag | KV: unused | util. of allocated | preemptions |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| all at t=0 | static+contiguous | 26.8 | 101.70 | 160.35 | 97.74 | 1.419 | 5.0 | 25.1% | 16.6% | 58.3% | 0.0% | 25.1% | 0 |
-| all at t=0 | paged+continuous | 52.6 | 45.75 | 81.58 | 0.84 | 0.541 | 13.2 | 65.9% | 0.0% | 4.8% | 29.3% | 93.5% | 34 |
-| 2 | static+contiguous | 14.5 | 131.24 | 265.00 | 92.40 | 1.793 | 4.1 | 20.0% | 13.4% | 57.6% | 9.0% | 23.1% | 0 |
-| 2 | paged+continuous | 28.0 | 83.20 | 128.66 | 0.40 | 0.907 | 10.9 | 53.4% | 0.0% | 4.0% | 42.6% | 92.9% | 25 |
+| all at t=0 | static+contiguous | 236.9 | 9.24 | 18.17 | 7.72 | 0.146 | 5.0 | 25.1% | 16.6% | 58.3% | 0.0% | 25.1% | 0 |
+| all at t=0 | paged+continuous | 449.7 | 5.08 | 9.55 | 0.11 | 0.060 | 13.2 | 65.9% | 0.0% | 4.8% | 29.3% | 93.5% | 34 |
+| 2 | static+contiguous | 162.3 | 4.16 | 8.26 | 2.05 | 0.055 | 2.6 | 12.6% | 8.4% | 29.5% | 49.5% | 29.3% | 0 |
+| 2 | paged+continuous | 207.5 | 1.39 | 2.97 | 0.01 | 0.014 | 2.9 | 14.0% | 0.0% | 1.0% | 84.9% | 92.2% | 0 |
 
 Reading the table:
 
-- **Throughput: 1.96x (offline) and 1.93x (2 req/s)** for paged + continuous
-  batching, because the average running batch is 13.2 vs 5.0 sequences
-  (offline) and 10.9 vs 4.1 (2 req/s) for the same memory.
-- **Memory:** in the static system only 20–25% of the KV pool holds token
-  states; the rest is reserved for future tokens (13–17%) or lost to
-  over-reservation and finished-but-held slots (58%). That matches the paper's
-  "only 20.4% - 38.2%" for pre-vLLM systems. In the paged system 93% of
-  *allocated* memory holds token states; the waste is internal fragmentation in
-  each sequence's last block (4–5% of the pool), in line with the vLLM blog's
-  "under 4%". "Unused" for paged is free blocks (mostly while the queue drains
-  at the end of the run, plus the 1% admission watermark).
-- **Latency:** median time to first token falls from ~92–98 s to under 1 s,
-  because new requests join the running batch at the next iteration instead of
-  waiting for a whole batch to drain. End-to-end p99 roughly halves.
-- **Preemptions** (34 and 25) are the price of admitting aggressively: when
-  blocks run out, the newest sequences are evicted and later recomputed.
-  Throughput still nearly doubles.
-- The 2 req/s rows are slower than the offline rows for *both* systems. With
-  40 requests at ~200 tok/s of demand against ~30–50 tok/s of capacity, both
-  runs are overloaded, so this is most likely machine slowdown during the second
-  half of the run (shared, power-limited laptop), not a property of either system.
+- **Offline (all 40 requests at t=0), where the system is saturated:** paged +
+  continuous batching delivers **1.90x the throughput** (449.7 vs 236.9 tok/s)
+  and **1.90x lower p99 latency** (9.55 vs 18.17 s), because the average running
+  batch is 13.2 vs 5.0 sequences for the same memory.
+- **Memory (offline):** in the static system only 25.1% of the KV pool holds
+  token states; 16.6% is reserved for tokens not yet generated and 58.3% is lost
+  to over-reservation and finished-but-held slots. That is in the range the
+  paper reports for pre-vLLM systems ("only 20.4% - 38.2%"). In the paged system
+  **93.5% of allocated memory holds token states**; the waste is internal
+  fragmentation in each sequence's last block (4.8% of the pool), close to the
+  vLLM blog's "under 4%". "Unused" for paged is free blocks, mostly while the
+  queue drains at the end of the run, plus the 1% admission watermark.
+- **Latency:** median time to first token falls from 7.72 s to 0.11 s offline
+  and from 2.05 s to 0.01 s at 2 req/s, because new requests join the running
+  batch at the next iteration instead of waiting for a whole batch to drain.
+- **At 2 req/s the paged system is no longer saturated**, so its throughput is
+  set by the arrival rate, not by the engine: the last request arrives at 18.7 s
+  and the paged run finishes at 20.0 s (207.5 tok/s; 4,149 output tokens over
+  40 requests at 2 req/s is about 207 tok/s of offered load). The throughput gap therefore narrows to 1.28x, while the
+  latency gap widens: **p50 3.0x and p99 2.8x lower** (1.39 vs 4.16 s and 2.97 vs
+  8.26 s), because static batching still makes arrivals wait for the current
+  batch. With few sequences in flight, both systems leave most of the pool unused
+  at this rate; util. of allocated stays at 92.2% for paged vs 29.3% for static.
+- **Preemptions** (34 offline, 0 at 2 req/s) are the price of admitting
+  aggressively under memory pressure: when blocks run out, the newest sequences
+  are evicted and later recomputed. Throughput still nearly doubles.
+- These are Apple-GPU numbers for a 124M-parameter model with a reference
+  (unfused) attention op. Absolute tok/s say nothing about GPU serving with
+  CUDA kernels; the ratios between the two systems are the point.
 
 Correctness evidence (from `make test`): own GPT-2 logits match `transformers`
 to `atol=1e-3`; greedy outputs for 5 prompts are token-identical to
@@ -279,7 +289,7 @@ git clone https://github.com/Developer1010x/paged-attention-engine
 cd paged-attention-engine
 make setup                 # uv sync; Python 3.12
 make test                  # downloads GPT-2 small (~550 MB) on first run
-make bench                 # ~12 minutes on the hardware above
+make bench                 # ~80 seconds on the hardware above
 # writes bench/results/results.json (raw numbers + environment) and RESULTS.md (the table)
 ```
 
@@ -289,11 +299,13 @@ make bench                 # ~12 minutes on the hardware above
 `--output-len 16,192`, `--seed 0`. All are flags, for example
 `uv run python bench/run_bench.py --device cpu --rates 0,1,4 --num-requests 100`.
 
-Hardware used: Apple M4, macOS 26.7, PyTorch 2.15.0, MPS backend, fp32.
-**Low Power Mode was ON** (checked with `pmset -g`; the benchmark records it in
-`results.json` as `low_power_mode`). Expect higher absolute throughput with it
-off; the ratios are what matter. The workload is seeded, so the requests are
-identical between runs; timings are not.
+Hardware used: Apple M4, macOS 26.7, PyTorch 2.15.0, MPS backend, fp32, on AC
+power with **Low Power Mode off** (checked with `pmset -g`; the benchmark
+records it in `results.json` as `low_power_mode`). Low Power Mode or other load
+on the machine lowers absolute throughput substantially (an earlier run with
+Low Power Mode on and other workloads running measured roughly 8.5–9x lower tok/s),
+so check both before comparing numbers. The workload is seeded, so the requests
+are identical between runs; timings are not.
 
 ## Design decisions & trade-offs
 
