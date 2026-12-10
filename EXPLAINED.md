@@ -147,7 +147,7 @@ Two ways to bring an evicted sequence back:
 The paper's ablation (§7.3) finds the two comparable for medium block sizes
 (16–64); small blocks make swapping inefficient because each transfer is tiny.
 This repository implements **recompute only** (`Scheduler._preempt`). On Apple
-silicon CPU and GPU share unified memory, so "swapping to host memory" would
+silicon, CPU and GPU share unified memory, so "swapping to host memory" would
 save nothing. `tests/test_engine.py::test_preemption_by_recompute_preserves_outputs`
 forces preemption with a deliberately small pool and asserts the output is
 token-for-token identical to a run with no cache reuse at all, and

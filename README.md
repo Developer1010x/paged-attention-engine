@@ -129,7 +129,7 @@ curl -sN localhost:8000/v1/completions -H 'Content-Type: application/json' \
 
 | endpoint | behaviour |
 |---|---|
-| `POST /v1/completions` | OpenAI completions subset. Body: `prompt` (string or list of token ids), `max_tokens` (1–1024, default 16), `temperature` (0–5, default 1.0; 0 = greedy), `stream` (bool), `seed` (int, optional). `n` must be 1. Non-streaming returns `{id, object: "text_completion", created, model, choices: [{index, text, logprobs: null, finish_reason}], usage: {prompt_tokens, completion_tokens, total_tokens}}`. Streaming returns SSE `data: {...}` chunks (one per token, `finish_reason` set on the last) then `data: [DONE]`. Errors: 400 (validation, or prompt + max_tokens beyond the 1,024-token context), 413 (body > 1 MiB), 503 (not ready or draining). |
+| `POST /v1/completions` | OpenAI completions subset. Body: `prompt` (string or list of token ids), `max_tokens` (1–1024, default 16), `temperature` (0–5, default 1.0; 0 = greedy), `stream` (bool), `seed` (int, optional). `n` must be 1. Non-streaming returns `{id, object: "text_completion", created, model, choices: [{index, text, logprobs: null, finish_reason}], usage: {prompt_tokens, completion_tokens, total_tokens}}`. Streaming returns SSE `data: {...}` chunks (one per token, `finish_reason` set on the last) then `data: [DONE]`. Errors: 400 (validation, or prompt + max_tokens beyond the 1,024-token context; a streaming request gets the latter as an SSE error event after a 200), 413 (body > 1 MiB), 503 (not ready or draining). |
 | `GET /healthz` | Liveness. `200 ok` as soon as the process is serving HTTP, including while weights load. |
 | `GET /readyz` | Readiness. `200 ready` only after weights are loaded and the engine thread is running; `503 loading`, `503 draining` (after SIGTERM) or `503 load failed: ...`. |
 | `GET /metrics` | Prometheus text format 0.0.4. |
@@ -181,7 +181,7 @@ Multi-stage build on `python:3.12-slim-bookworm`, CPU-only torch wheels (the
 lockfile pins Linux torch to the PyTorch CPU index), runs as UID 10001.
 
 **Weights at build time vs at start-up.** Baking the weights in (the default)
-makes the image about 0.5 GB larger but the container never touches the
+makes the image about 0.5 GB larger, but the container never touches the
 network when starting (`HF_HUB_OFFLINE=1` is set), so cold start is just
 process start plus loading 0.5 GB from local disk, and it works in air-gapped
 clusters. Fetching at start-up (`BAKE_WEIGHTS=0`) keeps the image small and lets
@@ -318,7 +318,7 @@ are identical between runs; timings are not.
   its own last token rather than when its batch drains. Real static batching is
   usually worse than measured here.
 - **Recompute, not swap.** Simpler (no CPU block allocator, no transfer
-  scheduling), and on Apple silicon's unified memory swapping would save
+  scheduling), and on Apple silicon's unified memory, swapping would save
   nothing. The cost is repeated prefill FLOPs for preempted sequences.
 - **Gather-then-attend in PyTorch, not a fused kernel.** The point is to make
   the memory layout and indexing explicit and testable. A production kernel
@@ -361,8 +361,15 @@ src/paged_engine/   model, paged attention, block manager, scheduler, engine, se
 bench/run_bench.py  workload generator + both systems + memory accounting
 tests/              unit, integration, HTTP and Hugging Face parity tests
 scripts/            serve_demo.sh
+docs/               requirements and design
 Dockerfile, .github/workflows/ci.yml, Makefile
 ```
+
+## Documentation
+
+- [Requirements](docs/REQUIREMENTS.md)
+- [Design](docs/DESIGN.md)
+- [Explained](EXPLAINED.md)
 
 ## Licence
 
